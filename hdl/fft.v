@@ -21,7 +21,7 @@ module fft #(
     output wire [BUFFER_ADDR_WIDTH-1:0] oReadAddress,
 
     // LED outputs
-    output reg [LED_WIDTH-1:0] oLed [0:7],
+    output reg [LED_WIDTH-1:0] oLed[0:7],
     output reg oLedReady
 );
 
@@ -165,7 +165,7 @@ module fft #(
                 s_fftstages:
                     begin
                         //TODO change this!!
-                        s_FSM_next = s_idle
+                        s_FSM_next = s_idle;
                     end
 
                 s_done:
@@ -305,36 +305,6 @@ module fft #(
 
         end
 
-    // ========================================================
-    // LED OUTPUT CONTROL
-    // ========================================================
-
-    integer led_index;
-
-    always @(posedge iClk or negedge iNRst)
-        begin
-
-            if (!iNRst)
-                begin
-
-                    oLedReady <= 0;
-
-                    for (led_index = 0;
-                         led_index < 8;
-                         led_index = led_index + 1)
-                        begin
-                            oLed[led_index] <= 0;
-                        end
-
-                end
-
-            else
-                begin
-                    oLedReady <= (s_FSM_current == s_done);
-
-                    // TODO: calculate frequency band levels
-                end
-
-        end
+    
 
 endmodule

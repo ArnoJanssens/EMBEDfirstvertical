@@ -4,6 +4,7 @@
 tb/i2sreceivertb.v
 tb/i2stransmittertb.v
 tb/tb_audio_buffer.v
+tb/tb_audio_fft.v
 
 [properties]
 ACTIVE=1
