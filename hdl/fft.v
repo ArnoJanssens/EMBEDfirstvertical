@@ -3,26 +3,24 @@
 module fft #(
     parameter DATA_WIDTH = 16,
     parameter N_POINT = 1024,
-    parameter LED_LEVELS = 2048,
-    parameter LED_WIDTH = $clog2(LED_LEVELS),
     parameter STAGES = $clog2(N_POINT),
     parameter ADDR_WIDTH = $clog2(N_POINT),
     parameter BUFFER_ADDR_WIDTH = ADDR_WIDTH,
     parameter COEFF_WIDTH = 16,
     parameter FRAC = 15
 )(
-    input wire iClk, // 125 MHz
+    input wire iClk,
     input wire iNRst,
 
     // Audio buffer interface
     input wire iFrameReady,
     input wire signed [DATA_WIDTH-1:0] iBufferReadData,
     input wire [BUFFER_ADDR_WIDTH-1:0] iFrameStart,
+
     output wire [BUFFER_ADDR_WIDTH-1:0] oReadAddress,
 
-    // LED outputs
-    output reg [LED_WIDTH-1:0] oLed[0:7],
-    output reg oLedReady
+    output wire oFrameAccept,
+    output wire oBusy
 );
 
     // ========================================================
@@ -36,6 +34,10 @@ module fft #(
 
     reg [1:0] s_FSM_current;
     reg [1:0] s_FSM_next;
+
+    assign oBusy = (s_FSM_current != s_idle);
+
+    assign oFrameAccept = (s_FSM_current == s_idle) && iFrameReady;
 
     // ========================================================
     // DATA COLLECTION SIGNALS
