@@ -43,13 +43,13 @@ module fft #(
     // DATA COLLECTION SIGNALS
     // ========================================================
 
-    reg [BUFFER_ADDR_WIDTH-1:0] frame_start;
+    reg [BUFFER_ADDR_WIDTH-1:0] frame_start; //to save the buffer start pointer during reading
 
-    reg [ADDR_WIDTH-1:0] sample_index; //starts from zero
+    reg [ADDR_WIDTH-1:0] sample_index; //starts from zero, added to frame_start
 
-    reg all_requested;
+    reg all_requested; //all necessary data has been collected
 
-    wire read_valid;
+    wire read_valid; //read ongoing
 
     assign read_valid = (s_FSM_current == s_datacollwindow)
                         && !all_requested;
@@ -57,7 +57,7 @@ module fft #(
     assign oReadAddress = frame_start + sample_index; 
 
     // ========================================================
-    // WINDOW ROM
+    // WINDOW ROM (cointains precalculated hann window coefficients -> hannwindowgen.py)
     // ========================================================
 
     wire [COEFF_WIDTH-1:0] window_coeff;
@@ -72,7 +72,7 @@ module fft #(
     );
 
     // ========================================================
-    // FFT WORKING MEMORY
+    // FFT WORKING MEMORY -> saves output throughout stages
     // ========================================================
 
     (* ram_style = "block" *)
@@ -85,6 +85,8 @@ module fft #(
     // WINDOWING PIPELINE SIGNALS
     // ========================================================
 
+    // valid variables for correct pipeline process, change together with variables
+    // after an operation so its clear what is in what register
     // Stage 1: memory read
     reg valid_d1;
     reg [ADDR_WIDTH-1:0] index_d1;
@@ -99,7 +101,7 @@ module fft #(
 
     // Round and convert back to Q1.15
     assign windowed_sample =
-        (product + (33'sd1 <<< (FRAC-1))) >>> FRAC;
+        (product + (33'sd1 <<< (FRAC-1))) >>> FRAC; 
 
     wire collection_done;
 
@@ -110,7 +112,7 @@ module fft #(
     // BIT REVERSAL FUNCTION
     // ========================================================
 
-    function [ADDR_WIDTH-1:0] bit_reverse;
+    function [ADDR_WIDTH-1:0] bit_reverse; //gets unrolled by vivado into combinational logic
 
         input [ADDR_WIDTH-1:0] index;
 
@@ -251,6 +253,7 @@ module fft #(
                 begin
                     valid_d1 <= read_valid;
                     index_d1 <= sample_index;
+                    //address is already calculated in data collection counter
                 end
 
         end
