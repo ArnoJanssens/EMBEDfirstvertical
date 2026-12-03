@@ -10,7 +10,7 @@ FRAC = 15
 
 USE_SYMMETRY = False
 
-FILENAME = "hdl/hann.mem"
+FILENAME = "hdl/hannwindow" + str(N) + ".mem"
 
 # ============================================================
 # GENERATE WINDOW COEFFICIENTS

@@ -7,7 +7,8 @@ module fft #(
     parameter ADDR_WIDTH = $clog2(N_POINT),
     parameter BUFFER_ADDR_WIDTH = ADDR_WIDTH,
     parameter COEFF_WIDTH = 16,
-    parameter FRAC = 15
+    parameter FRAC = 15,
+    parameter TWIDDLE_MEM_FILE = "twiddle_1024.mem"
 )(
     input wire iClk,
     input wire iNRst,
@@ -35,6 +36,8 @@ module fft #(
     reg [1:0] s_FSM_current;
     reg [1:0] s_FSM_next;
 
+    wire fft_calc_done;
+
     assign oBusy = (s_FSM_current != s_idle);
 
     assign oFrameAccept = (s_FSM_current == s_idle) && iFrameReady;
@@ -49,7 +52,7 @@ module fft #(
 
     reg all_requested; //all necessary data has been collected
 
-    wire read_valid; //read ongoing
+    wire read_valid; // One audio-buffer read request per clock.
 
     assign read_valid = (s_FSM_current == s_datacollwindow)
                         && !all_requested;
@@ -168,8 +171,8 @@ module fft #(
 
                 s_fftstages:
                     begin
-                        //TODO change this!!
-                        s_FSM_next = s_idle;
+                        if (fft_calc_done)
+                            s_FSM_next = s_done;
                     end
 
                 s_done:
@@ -237,7 +240,7 @@ module fft #(
         end
 
     // ========================================================
-    // PIPELINE STAGE 1: MEMORY READ
+    // PIPELINE 1 STAGE 1: MEMORY READ
     // ========================================================
 
     always @(posedge iClk or negedge iNRst)
@@ -259,7 +262,7 @@ module fft #(
         end
 
     // ========================================================
-    // PIPELINE STAGE 2: WINDOW MULTIPLICATION
+    // PIPELINE 1 STAGE 2: WINDOW MULTIPLICATION
     // ========================================================
 
     always @(posedge iClk or negedge iNRst)
@@ -291,25 +294,192 @@ module fft #(
         end
 
     // ========================================================
-    // PIPELINE STAGE 3: FFT MEMORY WRITE
+    // STAGE AND BUTTERFLY COUNTERS
     // ========================================================
 
-    always @(posedge iClk)
-        begin
+    localparam STAGE_INDEX_WIDTH = (STAGES > 1) ? $clog2(STAGES) : 1;
+    localparam BUTTERFLY_INDEX_WIDTH = (N_POINT > 2) ? $clog2(N_POINT / 2) : 1;
+    reg [STAGE_INDEX_WIDTH-1:0] stage_index;
+    reg [BUTTERFLY_INDEX_WIDTH-1:0] butterfly_index;
 
-            if (iNRst && valid_d2)
-                begin
+    localparam [1:0] p_read     = 2'b00;
+    localparam [1:0] p_multiply = 2'b01;
+    localparam [1:0] p_add      = 2'b10;
+    localparam [1:0] p_write    = 2'b11;
+    reg [1:0] butterfly_phase;
 
-                    fft_real[bit_reverse(index_d2)]
-                        <= windowed_sample;
+    wire fft_active = (s_FSM_current == s_fftstages);
+    wire butterfly_read_en = fft_active && (butterfly_phase == p_read);
+    wire butterfly_write_en = fft_active && (butterfly_phase == p_write);
+    wire last_butterfly = (butterfly_index == N_POINT / 2 - 1);
+    wire last_stage = (stage_index == STAGES - 1);
 
-                    fft_imag[bit_reverse(index_d2)]
-                        <= 0;
+    assign fft_calc_done = butterfly_write_en && last_butterfly && last_stage;
 
+    always @(posedge iClk or negedge iNRst) begin
+        if (!iNRst) begin
+            stage_index     <= 0;
+            butterfly_index <= 0;
+            butterfly_phase <= p_read;
+        end else if (!fft_active) begin
+            stage_index     <= 0;
+            butterfly_index <= 0;
+            butterfly_phase <= p_read;
+        end else begin
+            case (butterfly_phase)
+                p_read:     butterfly_phase <= p_multiply;
+                p_multiply: butterfly_phase <= p_add;
+                p_add:      butterfly_phase <= p_write;
+                p_write: begin
+                    butterfly_phase <= p_read;
+                    // Advance only after both results are written to RAM.
+                    if (last_butterfly) begin
+                        butterfly_index <= 0;
+                        if (!last_stage)
+                            stage_index <= stage_index + 1'b1;
+                    end else begin
+                        butterfly_index <= butterfly_index + 1'b1;
+                    end
                 end
-
+            endcase
         end
+    end
 
-    
+    // ========================================================
+    // ADDRESS CALCULATION
+    // ========================================================
+
+    localparam [ADDR_WIDTH-1:0] ONE = 1;
+
+    // Insert a zero at bit stage_index to form addr_a, then set it for addr_b.
+    wire [ADDR_WIDTH-1:0] index_full = butterfly_index;
+    wire [ADDR_WIDTH-1:0] stage_bit  = ONE << stage_index;
+    wire [ADDR_WIDTH-1:0] low_mask   = stage_bit - ONE;
+    wire [ADDR_WIDTH-1:0] addr_a =
+        ((index_full & ~low_mask) << 1) | (index_full & low_mask);
+    wire [ADDR_WIDTH-1:0] addr_b = addr_a | stage_bit;
+
+    reg signed [DATA_WIDTH-1:0] u_real;
+    reg signed [DATA_WIDTH-1:0] u_imag;
+    reg [ADDR_WIDTH-1:0] addr_a_save;
+
+    reg signed [DATA_WIDTH-1:0] v_real;
+    reg signed [DATA_WIDTH-1:0] v_imag;
+    reg [ADDR_WIDTH-1:0] addr_b_save;
+
+    localparam integer TWIDDLE_WIDTH = 16;
+    localparam integer TWIDDLE_FRAC  = 15;
+    wire signed [TWIDDLE_WIDTH-1:0] twiddle_real;
+    wire signed [TWIDDLE_WIDTH-1:0] twiddle_imag;
+    wire twiddle_valid;
+
+    fft_twiddle_rom #(
+        .N_POINT(N_POINT),
+        .TWIDDLE_WIDTH(TWIDDLE_WIDTH),
+        .MEM_FILE(TWIDDLE_MEM_FILE)
+    ) u_twiddle_rom (
+        .iClk(iClk),
+        .iNRst(iNRst),
+        .iRead(butterfly_read_en),
+        .iStageIndex(stage_index),
+        .iButterflyIndex(butterfly_index),
+        .oTwiddleReal(twiddle_real),
+        .oTwiddleImag(twiddle_imag),
+        .oValid(twiddle_valid)
+    );
+
+    // ========================================================
+    // STAGE 3: FFT MEMORY WRITE
+    // 2 STAGE 1: READ U, V AND W
+    // STAGE 4: WRITE BACK BOTH RESULTS
+    // ========================================================
+
+    reg signed [DATA_WIDTH-1:0] result_a_real, result_a_imag;
+    reg signed [DATA_WIDTH-1:0] result_b_real, result_b_imag;
+
+    wire window_write = (s_FSM_current == s_datacollwindow) && valid_d2;
+    wire [ADDR_WIDTH-1:0] ram_addr_a =
+        window_write ? bit_reverse(index_d2) :
+        (butterfly_write_en ? addr_a_save : addr_a);
+    wire [ADDR_WIDTH-1:0] ram_addr_b =
+        butterfly_write_en ? addr_b_save : addr_b;
+
+    // Window writes share port A with the butterfly so each RAM has two ports.
+    // The twiddle ROM registers W on the same edge that registers U and V.
+    always @(posedge iClk) begin
+        if (iNRst && (window_write || butterfly_write_en)) begin
+            fft_real[ram_addr_a] <= window_write ? windowed_sample : result_a_real;
+            fft_imag[ram_addr_a] <= window_write ? {DATA_WIDTH{1'b0}} : result_a_imag;
+        end else if (butterfly_read_en) begin
+            u_real      <= fft_real[ram_addr_a];
+            u_imag      <= fft_imag[ram_addr_a];
+            addr_a_save <= addr_a;
+        end
+    end
+
+    always @(posedge iClk) begin
+        if (iNRst && butterfly_write_en) begin
+            fft_real[ram_addr_b] <= result_b_real;
+            fft_imag[ram_addr_b] <= result_b_imag;
+        end else if (butterfly_read_en) begin
+            v_real      <= fft_real[ram_addr_b];
+            v_imag      <= fft_imag[ram_addr_b];
+            addr_b_save <= addr_b;
+        end
+    end
+
+    // ========================================================
+    // STAGE 2: REGISTER THE PRODUCTS FOR T = W * V
+    // ========================================================
+
+    localparam integer MULT_WIDTH = DATA_WIDTH + TWIDDLE_WIDTH;
+    localparam integer MIX_WIDTH  = MULT_WIDTH + 1;
+    reg signed [MULT_WIDTH-1:0] vr_wr, vi_wi, vr_wi, vi_wr;
+
+    always @(posedge iClk) begin
+        if (fft_active && (butterfly_phase == p_multiply) && twiddle_valid) begin
+            vr_wr <= v_real * twiddle_real;
+            vi_wi <= v_imag * twiddle_imag;
+            vr_wi <= v_real * twiddle_imag;
+            vi_wr <= v_imag * twiddle_real;
+        end
+    end
+
+    wire signed [MIX_WIDTH-1:0] mixed_real = vr_wr - vi_wi;
+    wire signed [MIX_WIDTH-1:0] mixed_imag = vr_wi + vi_wr;
+    localparam signed [MIX_WIDTH-1:0] TWIDDLE_ROUND = 1 << (TWIDDLE_FRAC - 1);
+    wire signed [DATA_WIDTH:0] t_real = (mixed_real + TWIDDLE_ROUND) >>> TWIDDLE_FRAC;
+    wire signed [DATA_WIDTH:0] t_imag = (mixed_imag + TWIDDLE_ROUND) >>> TWIDDLE_FRAC;
+
+    // ========================================================
+    // STAGE 3: U + T AND U - T WITH STAGE SCALING
+    // ========================================================
+
+    function signed [DATA_WIDTH-1:0] scale_butterfly_result;
+        input signed [DATA_WIDTH+1:0] value;
+        reg signed [DATA_WIDTH+1:0] scaled;
+        localparam signed [DATA_WIDTH-1:0] MAX_SAMPLE =
+            {1'b0, {(DATA_WIDTH-1){1'b1}}};
+        localparam signed [DATA_WIDTH-1:0] MIN_SAMPLE =
+            {1'b1, {(DATA_WIDTH-1){1'b0}}};
+        begin
+            scaled = value >>> 1;
+            if (scaled > MAX_SAMPLE)
+                scale_butterfly_result = MAX_SAMPLE;
+            else if (scaled < MIN_SAMPLE)
+                scale_butterfly_result = MIN_SAMPLE;
+            else
+                scale_butterfly_result = scaled[DATA_WIDTH-1:0];
+        end
+    endfunction
+
+    always @(posedge iClk) begin
+        if (fft_active && (butterfly_phase == p_add)) begin
+            result_a_real <= scale_butterfly_result(u_real + t_real);
+            result_a_imag <= scale_butterfly_result(u_imag + t_imag);
+            result_b_real <= scale_butterfly_result(u_real - t_real);
+            result_b_imag <= scale_butterfly_result(u_imag - t_imag);
+        end
+    end
 
 endmodule

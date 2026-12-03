@@ -13,7 +13,7 @@ module window_rom #(
     reg [COEFF_WIDTH-1:0] rom [0:N-1];
 
     initial begin
-        $readmemh("hann.mem", rom);
+        $readmemh("hannwindow8.mem", rom);
     end
 
     always @(posedge clk) begin
