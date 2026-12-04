@@ -68,7 +68,14 @@ module audio_buffer #(
     localparam integer HOP_WIDTH = (HOP_SIZE > 1) ? $clog2(HOP_SIZE) : 1;
     reg [HOP_WIDTH-1:0] hop_counter;
 
-    // A separate synchronous read port supports BRAM inference.
+    wire ram_we = (req_sync2 != ack_toggle);
+
+    // Separate synchronous write and read ports without async reset for BRAM inference.
+    always @(posedge clk) begin
+        if (ram_we)
+            audio_ram[write_ptr] <= sample_hold;
+    end
+
     always @(posedge clk) begin
         read_data <= audio_ram[read_addr];
     end
@@ -89,10 +96,9 @@ module audio_buffer #(
             req_sync2   <= req_sync1;
             frame_ready <= 1'b0;
 
-            if (req_sync2 != ack_toggle) begin
+            if (ram_we) begin
                 // Request has propagated through two destination flops;
                 // the source data register has been held stable throughout.
-                audio_ram[write_ptr] <= sample_hold;
                 write_ptr <= write_ptr + 1'b1;
                 ack_toggle <= req_sync2; //check toggle -> will only retoggle on next sample
 

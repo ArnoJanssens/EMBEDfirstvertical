@@ -60,3 +60,10 @@ set_property -dict { PACKAGE_PIN W16 IOSTANDARD LVCMOS33 } [get_ports { pmod_rx_
 set_property -dict { PACKAGE_PIN V12 IOSTANDARD LVCMOS33 } [get_ports { pmod_rx_sclk }];  # JB9
 set_property -dict { PACKAGE_PIN W13 IOSTANDARD LVCMOS33 } [get_ports { pmod_rx_sdout }]; # JB10
 
+# WS2812B 8x8 LED matrix data output
+set_property -dict { PACKAGE_PIN Y9  IOSTANDARD LVCMOS33 } [get_ports { ws2812_data }];
+
+# Bundled-data CDC constraints between mclk (12.284 MHz) and sys_clk (125 MHz) in audio_buffer
+set_max_delay -datapath_only -from [get_clocks -quiet -of_objects [get_pins -quiet u_clk_wiz/inst/mmcm_adv_inst/CLKOUT0]] -to [get_clocks -quiet sys_clk_pin] 8.000
+set_max_delay -datapath_only -from [get_clocks -quiet sys_clk_pin] -to [get_clocks -quiet -of_objects [get_pins -quiet u_clk_wiz/inst/mmcm_adv_inst/CLKOUT0]] 8.000
+

@@ -31,7 +31,8 @@ module top_i2s_loopback (
     output wire pmod_rx_mclk,
     output wire pmod_rx_lrck,
     output wire pmod_rx_sclk,
-    input  wire pmod_rx_sdout
+    input  wire pmod_rx_sdout,
+    output wire ws2812_data
 );
     wire mclk, mclk_codec, mmcm_locked, rst_n, rst_n_btn;
     wire bclk, lrclk;
@@ -145,4 +146,117 @@ module top_i2s_loopback (
     assign audio_sda = (init_sda_t == 1'b0) ? init_sda_o : 1'bz;
     assign init_sda_i = audio_sda;
     assign audio_scl = (scl_i == 1'b0) ? 1'b0 : 1'bz;
+
+    // =========================================================================
+    // Spectrum Analyzer Pipeline: I2S -> audio_buffer -> 1024-pt FFT -> 8 bands -> WS2812
+    // =========================================================================
+    localparam integer FFT_N_POINT = 1024;
+    localparam integer FFT_HOP_SIZE = 512;
+    localparam integer FFT_ADDR_WIDTH = $clog2(FFT_N_POINT);
+
+    wire rx_sample_valid = sw_src ? pmod_data_valid : data_valid;
+    wire buf_sample_overflow;
+    wire [FFT_ADDR_WIDTH-1:0] buf_read_addr;
+    wire signed [15:0] buf_read_data;
+    wire buf_frame_ready;
+    wire [FFT_ADDR_WIDTH-1:0] buf_frame_start;
+
+    wire fft_frame_accept;
+    wire fft_busy;
+    wire fft_done;
+    wire [FFT_ADDR_WIDTH-1:0] fft_result_addr;
+    wire signed [15:0] fft_result_real;
+    wire signed [15:0] fft_result_imag;
+
+    wire [11:0] band_level0, band_level1, band_level2, band_level3;
+    wire [11:0] band_level4, band_level5, band_level6, band_level7;
+    wire bands_valid;
+    wire band_accum_busy;
+    wire ws2812_busy;
+
+    audio_buffer #(
+        .DATA_WIDTH(16),
+        .BUFFER_SIZE(FFT_N_POINT),
+        .HOP_SIZE(FFT_HOP_SIZE)
+    ) u_audio_buffer (
+        .src_clk(mclk),
+        .clk(sys_clk),
+        .rst_n(rst_n),
+        .sample_in(tx_left),
+        .sample_valid(rx_sample_valid),
+        .sample_overflow(buf_sample_overflow),
+        .read_addr(buf_read_addr),
+        .read_data(buf_read_data),
+        .frame_ready(buf_frame_ready),
+        .frame_start(buf_frame_start)
+    );
+
+    fft #(
+        .DATA_WIDTH(16),
+        .N_POINT(FFT_N_POINT),
+        .WINDOW_MEM_FILE("hannwindow1024.mem"),
+        .TWIDDLE_MEM_FILE("twiddle_1024.mem")
+    ) u_fft (
+        .iClk(sys_clk),
+        .iNRst(rst_n),
+        .iFrameReady(buf_frame_ready),
+        .iBufferReadData(buf_read_data),
+        .iFrameStart(buf_frame_start),
+        .oReadAddress(buf_read_addr),
+        .oFrameAccept(fft_frame_accept),
+        .oBusy(fft_busy),
+        .oDone(fft_done),
+        .iResultAddr(fft_result_addr),
+        .oResultReal(fft_result_real),
+        .oResultImag(fft_result_imag)
+    );
+
+    fft_band_accumulator #(
+        .DATA_WIDTH(16),
+        .N_POINT(FFT_N_POINT),
+        .MODE_ENERGY(0),
+        .ENABLE_SMOOTHING(1)
+    ) u_band_accum (
+        .iClk(sys_clk),
+        .iNRst(rst_n),
+        .iFftDone(fft_done),
+        .iResultReal(fft_result_real),
+        .iResultImag(fft_result_imag),
+        .oResultAddr(fft_result_addr),
+        .oBandLevel0(band_level0),
+        .oBandLevel1(band_level1),
+        .oBandLevel2(band_level2),
+        .oBandLevel3(band_level3),
+        .oBandLevel4(band_level4),
+        .oBandLevel5(band_level5),
+        .oBandLevel6(band_level6),
+        .oBandLevel7(band_level7),
+        .oBandsValid(bands_valid),
+        .oBusy(band_accum_busy)
+    );
+
+    ws2812_matrix #(
+        .CLK_FREQ_HZ(125000000),
+        .LEVEL_WIDTH(12),
+        .RESET_US(300),
+        .SERPENTINE(0),
+        .COL_MAJOR(1),
+        .FLIP_X(0),
+        .FLIP_Y(0),
+        .BRIGHTNESS_SHIFT(0)
+    ) u_ws2812_matrix (
+        .iClk(sys_clk),
+        .iNRst(rst_n),
+        .iBandsValid(bands_valid),
+        .iBandLevel0(band_level0),
+        .iBandLevel1(band_level1),
+        .iBandLevel2(band_level2),
+        .iBandLevel3(band_level3),
+        .iBandLevel4(band_level4),
+        .iBandLevel5(band_level5),
+        .iBandLevel6(band_level6),
+        .iBandLevel7(band_level7),
+        .oData(ws2812_data),
+        .oBusy(ws2812_busy)
+    );
 endmodule

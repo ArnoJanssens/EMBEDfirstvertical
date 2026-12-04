@@ -5,6 +5,8 @@ tb/i2sreceivertb.v
 tb/i2stransmittertb.v
 tb/tb_audio_buffer.v
 tb/tb_fft.v
+tb/tb_fft_band_accumulator.v
+tb/tb_ws2812_matrix.v
 
 [properties]
 ACTIVE=1

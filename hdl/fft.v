@@ -314,11 +314,12 @@ module fft #(
     reg [STAGE_INDEX_WIDTH-1:0] stage_index;
     reg [BUTTERFLY_INDEX_WIDTH-1:0] butterfly_index;
 
-    localparam [1:0] p_read     = 2'b00;
-    localparam [1:0] p_multiply = 2'b01;
-    localparam [1:0] p_add      = 2'b10;
-    localparam [1:0] p_write    = 2'b11;
-    reg [1:0] butterfly_phase;
+    localparam [2:0] p_read     = 3'd0;
+    localparam [2:0] p_multiply = 3'd1;
+    localparam [2:0] p_round    = 3'd2;
+    localparam [2:0] p_add      = 3'd3;
+    localparam [2:0] p_write    = 3'd4;
+    reg [2:0] butterfly_phase;
 
     wire fft_active = (s_FSM_current == s_fftstages);
     wire butterfly_read_en = fft_active && (butterfly_phase == p_read);
@@ -340,7 +341,8 @@ module fft #(
         end else begin
             case (butterfly_phase)
                 p_read:     butterfly_phase <= p_multiply;
-                p_multiply: butterfly_phase <= p_add;
+                p_multiply: butterfly_phase <= p_round;
+                p_round:    butterfly_phase <= p_add;
                 p_add:      butterfly_phase <= p_write;
                 p_write: begin
                     butterfly_phase <= p_read;
@@ -353,6 +355,7 @@ module fft #(
                         butterfly_index <= butterfly_index + 1'b1;
                     end
                 end
+                default:    butterfly_phase <= p_read;
             endcase
         end
     end
@@ -465,8 +468,15 @@ module fft #(
     wire signed [MIX_WIDTH-1:0] mixed_real = vr_wr - vi_wi;
     wire signed [MIX_WIDTH-1:0] mixed_imag = vr_wi + vi_wr;
     localparam signed [MIX_WIDTH-1:0] TWIDDLE_ROUND = 1 << (TWIDDLE_FRAC - 1);
-    wire signed [DATA_WIDTH:0] t_real = (mixed_real + TWIDDLE_ROUND) >>> TWIDDLE_FRAC;
-    wire signed [DATA_WIDTH:0] t_imag = (mixed_imag + TWIDDLE_ROUND) >>> TWIDDLE_FRAC;
+    reg signed [DATA_WIDTH:0] t_real_r;
+    reg signed [DATA_WIDTH:0] t_imag_r;
+
+    always @(posedge iClk) begin
+        if (fft_active && (butterfly_phase == p_round)) begin
+            t_real_r <= (mixed_real + TWIDDLE_ROUND) >>> TWIDDLE_FRAC;
+            t_imag_r <= (mixed_imag + TWIDDLE_ROUND) >>> TWIDDLE_FRAC;
+        end
+    end
 
     // ========================================================
     // STAGE 3: U + T AND U - T WITH STAGE SCALING
@@ -492,10 +502,10 @@ module fft #(
 
     always @(posedge iClk) begin
         if (fft_active && (butterfly_phase == p_add)) begin
-            result_a_real <= scale_butterfly_result(u_real + t_real);
-            result_a_imag <= scale_butterfly_result(u_imag + t_imag);
-            result_b_real <= scale_butterfly_result(u_real - t_real);
-            result_b_imag <= scale_butterfly_result(u_imag - t_imag);
+            result_a_real <= scale_butterfly_result(u_real + t_real_r);
+            result_a_imag <= scale_butterfly_result(u_imag + t_imag_r);
+            result_b_real <= scale_butterfly_result(u_real - t_real_r);
+            result_b_imag <= scale_butterfly_result(u_imag - t_imag_r);
         end
     end
 

@@ -5,8 +5,12 @@ hdl/i2sparallelreceiver.v
 hdl/i2stransmitter.v 
 hdl/audio_buffer.v
 hdl/fft.v
+hdl/fft_band_accumulator.v
+hdl/ws2812_matrix.v
 hdl/hannwindow8.mem
+hdl/hannwindow1024.mem
 hdl/window_rom.v
 hdl/fft_twiddle_rom.v
 hdl/twiddle_8.mem
+hdl/twiddle_1024.mem
 hdl/top_i2s_loopback.v top=top_i2s_loopback

@@ -6,17 +6,17 @@
 // and TWIDDLE_MEM_FILE="twiddle_1024.mem".
 module tb_fft #(
     parameter integer N_POINT = 8,
+    parameter integer HOP_SIZE = N_POINT / 2,
     parameter WINDOW_MEM_FILE = "hannwindow8.mem",
     parameter TWIDDLE_MEM_FILE = "twiddle_8.mem",
     parameter PERIODIC_HANN = 1'b0,
     parameter integer BIN_TOLERANCE = 8
 );
     localparam integer ADDR_WIDTH = $clog2(N_POINT);
-    localparam integer BUFFER_ADDR_WIDTH = ADDR_WIDTH + 1;
-    localparam integer BUFFER_SIZE = 2 ** BUFFER_ADDR_WIDTH;
+    localparam integer BUFFER_ADDR_WIDTH = ADDR_WIDTH;
+    localparam integer BUFFER_SIZE = N_POINT;
+    localparam integer SOURCE_SAMPLE_COUNT = N_POINT + HOP_SIZE;
     localparam integer BUTTERFLIES_PER_FRAME = (N_POINT / 2) * ADDR_WIDTH;
-    localparam [BUFFER_ADDR_WIDTH-1:0] FRAME_START =
-        BUFFER_SIZE - 3;
     localparam real TWO_PI = 6.283185307179586;
 
     reg clk = 1'b0;
@@ -32,17 +32,17 @@ module tb_fft #(
     reg [ADDR_WIDTH-1:0] result_addr = {ADDR_WIDTH{1'b0}};
     wire signed [15:0] result_real;
     wire signed [15:0] result_imag;
+    wire buffer_read_valid;
+    reg buffer_data_valid = 1'b0;
+    reg [BUFFER_ADDR_WIDTH-1:0] buffer_data_address = {BUFFER_ADDR_WIDTH{1'b0}};
 
-    reg signed [15:0] audio_buffer [0:BUFFER_SIZE-1];
-    integer frame_samples [0:N_POINT-1];
+    reg signed [15:0] source_samples [0:SOURCE_SAMPLE_COUNT-1];
     integer windowed_samples [0:N_POINT-1];
     real dft_cos [0:N_POINT-1];
     real dft_sin [0:N_POINT-1];
 
-    // 125 MHz FFT clock and a one-clock synchronous audio-buffer read.
+    // The sample source, circular buffer, and FFT share the 125 MHz clock.
     always #4 clk = ~clk;
-    always @(posedge clk)
-        buffer_read_data <= audio_buffer[read_address];
 
     audio_buffer #(
         .DATA_WIDTH(16),
@@ -79,7 +79,7 @@ module tb_fft #(
         .iNRst(rst_n),
         .iFrameReady(frame_ready),
         .iBufferReadData(buffer_read_data),
-        .iFrameStart(FRAME_START),
+        .iFrameStart(frame_start),
         .oReadAddress(read_address),
         .oFrameAccept(frame_accept),
         .oBusy(busy),
@@ -89,11 +89,19 @@ module tb_fft #(
         .oResultImag(result_imag)
     );
 
+    // The address bus stays driven outside the collection phase.
+    // Use this qualifier to identify addresses the FFT actually requests.
+    assign buffer_read_valid = dut.read_valid;
+
     integer cycle = 0;
     integer read_cycle = 0;
     integer frame_count = 0;
     integer done_count = 0;
     integer butterfly_count = 0;
+    integer buffer_read_count = 0;
+    integer frame_offset = 0;
+    reg [BUFFER_ADDR_WIDTH-1:0] expected_frame_start;
+    reg [BUFFER_ADDR_WIDTH-1:0] expected_read_address;
     reg pending_butterfly = 1'b0;
     reg expect_done = 1'b0;
 
@@ -117,10 +125,55 @@ module tb_fft #(
             end
             expect_done = dut.fft_calc_done;
 
+            if (frame_ready && !frame_accept) begin
+                $display("FAIL: FFT missed a frame-ready pulse");
+                $stop;
+                $finish;
+            end
+
             if (frame_accept) begin
+                frame_offset = frame_count * HOP_SIZE;
+                expected_frame_start = frame_offset % BUFFER_SIZE;
+                if (frame_start !== expected_frame_start) begin
+                    $display("FAIL: Frame %0d start %0d, expected %0d",
+                             frame_count + 1, frame_start, expected_frame_start);
+                    $stop;
+                    $finish;
+                end
                 frame_count = frame_count + 1;
                 butterfly_count = 0;
+                buffer_read_count = 0;
                 pending_butterfly = 1'b0;
+            end
+
+            if (buffer_data_valid !== dut.valid_d1) begin
+                $display("FAIL: FFT sample valid is out of sync with the buffer's one-clock read");
+                $stop;
+                $finish;
+            end
+
+            if (buffer_data_valid) begin
+                if (buffer_read_count < 1 ||
+                    buffer_read_data !== source_samples[frame_offset + buffer_read_count - 1]) begin
+                    $display("FAIL: Frame %0d, address %0d returned wrong buffer data %0d",
+                             frame_count, buffer_data_address, buffer_read_data);
+                    $stop;
+                    $finish;
+                end
+            end
+
+            if (buffer_read_valid) begin
+                expected_read_address = (frame_offset + buffer_read_count) % BUFFER_SIZE;
+                if (buffer_read_count >= N_POINT || read_address !== expected_read_address) begin
+                    $display("FAIL: Frame %0d, sample %0d requested address %0d, expected %0d",
+                             frame_count, buffer_read_count, read_address, expected_read_address);
+                    $stop;
+                    $finish;
+                end
+                if (N_POINT <= 16)
+                    $display("BUFFER frame %0d: sample %0d -> address %0d",
+                             frame_count, buffer_read_count, read_address);
+                buffer_read_count = buffer_read_count + 1;
             end
 
             if (dut.butterfly_read_en) begin
@@ -129,8 +182,8 @@ module tb_fft #(
                     $stop;
                     $finish;
                 end
-                if (butterfly_count > 0 && cycle - read_cycle != 4) begin
-                    $display("FAIL: Expected a new butterfly every four clocks");
+                if (butterfly_count > 0 && cycle - read_cycle != 5) begin
+                    $display("FAIL: Expected a new butterfly every five clocks");
                     $stop;
                     $finish;
                 end
@@ -139,8 +192,8 @@ module tb_fft #(
             end
 
             if (dut.butterfly_write_en) begin
-                if (!pending_butterfly || cycle - read_cycle != 3) begin
-                    $display("FAIL: Expected write three clocks after the read edge");
+                if (!pending_butterfly || cycle - read_cycle != 4) begin
+                    $display("FAIL: Expected write four clocks after the read edge");
                     $stop;
                     $finish;
                 end
@@ -154,6 +207,12 @@ module tb_fft #(
             end
 
             if (dut.fft_calc_done) begin
+                if (buffer_read_count != N_POINT) begin
+                    $display("FAIL: Frame %0d requested %0d samples, expected %0d",
+                             frame_count, buffer_read_count, N_POINT);
+                    $stop;
+                    $finish;
+                end
                 if (!dut.butterfly_write_en || butterfly_count != BUTTERFLIES_PER_FRAME) begin
                     $display("FAIL: fft_calc_done did not coincide with the final write");
                     $stop;
@@ -206,28 +265,26 @@ module tb_fft #(
         end
     endfunction
 
-    task automatic prepare_frame;
-        input integer frame_number;
+    task automatic prepare_source_samples;
         integer sample_index;
-        integer hann_denominator;
-        integer coeff_q15;
+        integer sample_value;
         real angle;
         real tone;
         begin
-            hann_denominator = PERIODIC_HANN ? N_POINT : N_POINT - 1;
-            for (sample_index = 0; sample_index < N_POINT; sample_index = sample_index + 1) begin
-                if (frame_number == 1) begin
-                    // An off-center negative impulse makes the phase visible.
-                    frame_samples[sample_index] =
-                        (sample_index == N_POINT / 2 - 1) ? -26000 : 0;
+            for (sample_index = 0; sample_index < SOURCE_SAMPLE_COUNT; sample_index = sample_index + 1) begin
+                if (sample_index < N_POINT) begin
+                    sample_value = (sample_index == N_POINT / 2 + 1) ? -26000 : 0;
                 end else begin
-                    angle = TWO_PI * sample_index / N_POINT;
+                    angle = TWO_PI * (sample_index - HOP_SIZE) / N_POINT;
                     tone = 18000.0 * cosine(angle + 0.4) +
                             9000.0 * cosine(TWO_PI / 4.0 - 3.0 * angle);
-                    // Add deterministic broadband content to exercise other bins.
-                    frame_samples[sample_index] =
-                        nearest_integer(tone) + ((sample_index * 127 + 53) % 509) - 254;
+                    sample_value = nearest_integer(tone) +
+                                   ((sample_index * 127 + 53) % 509) - 254;
                 end
+                source_samples[sample_index] = sample_value[15:0];
+            end
+        end
+    endtask
 
     task automatic send_sample;
         input signed [15:0] value;
@@ -242,11 +299,23 @@ module tb_fft #(
         end
     endtask
 
-                // Independent Hann formula, with the DUT's Q15 window rounding.
+    task automatic prepare_reference_frame;
+        input integer frame_number;
+        integer sample_index;
+        integer sample_offset;
+        integer sample_value;
+        integer hann_denominator;
+        integer coeff_q15;
+        real angle;
+        begin
+            sample_offset = (frame_number - 1) * HOP_SIZE;
+            hann_denominator = PERIODIC_HANN ? N_POINT : N_POINT - 1;
+            for (sample_index = 0; sample_index < N_POINT; sample_index = sample_index + 1) begin
+                sample_value = $signed(source_samples[sample_offset + sample_index]);
                 angle = TWO_PI * sample_index / hann_denominator;
                 coeff_q15 = nearest_integer(32768.0 * (0.5 - 0.5 * cosine(angle)));
                 windowed_samples[sample_index] =
-                    (frame_samples[sample_index] * coeff_q15 + 16384) >>> 15;
+                    (sample_value * coeff_q15 + 16384) >>> 15;
             end
         end
     endtask
@@ -319,7 +388,7 @@ module tb_fft #(
     endtask
 
     initial begin
-        repeat (8 * N_POINT * ADDR_WIDTH + 64) @(posedge clk);
+        repeat ((8 * ADDR_WIDTH + 48) * N_POINT + 128) @(posedge clk);
         $display("FAIL: Timeout waiting for the FFT");
         $stop;
         $finish;
@@ -327,6 +396,8 @@ module tb_fft #(
 
     integer frame_number;
     integer phase_index;
+    integer next_sample;
+    integer samples_to_send;
     real phase_angle;
     initial begin
         if (N_POINT < 4 || (N_POINT & (N_POINT - 1)) != 0) begin
@@ -335,6 +406,13 @@ module tb_fft #(
             $finish;
         end
 
+        if (HOP_SIZE < 1 || HOP_SIZE > N_POINT) begin
+            $display("FAIL: HOP_SIZE must be in the range 1 through N_POINT");
+            $stop;
+            $finish;
+        end
+
+        prepare_source_samples;
         for (phase_index = 0; phase_index < N_POINT; phase_index = phase_index + 1) begin
             phase_angle = TWO_PI * phase_index / N_POINT;
             dft_cos[phase_index] = cosine(phase_angle);
@@ -345,22 +423,23 @@ module tb_fft #(
         repeat (3) @(negedge clk);
         rst_n = 1'b1;
 
+        next_sample = 0;
         for (frame_number = 1; frame_number <= 2; frame_number = frame_number + 1) begin
-            @(negedge clk);
-            prepare_frame(frame_number);
-            frame_ready = 1'b1;
-            @(negedge clk);
-            frame_ready = 1'b0;
-            if (!busy || frame_count != frame_number) begin
-                $display("FAIL: FFT failed to accept frame %0d", frame_number);
-                $stop;
-                $finish;
+            prepare_reference_frame(frame_number);
+            samples_to_send = (frame_number == 1) ? N_POINT : HOP_SIZE;
+            repeat (samples_to_send) begin
+                send_sample(source_samples[next_sample]);
+                next_sample = next_sample + 1;
             end
 
+            // The real buffer asserts frame_ready once it has accepted the
+            // last sample. Pause the source between frames to let FFT finish.
+            wait (done_count == frame_number);
+            @(negedge clk);
             wait (!busy);
             @(negedge clk);
-            if (done_count != frame_number) begin
-                $display("FAIL: Missing or extra fft_calc_done pulse in frame %0d", frame_number);
+            if (frame_count != frame_number || done_count != frame_number) begin
+                $display("FAIL: Expected %0d accepted and completed frames", frame_number);
                 $stop;
                 $finish;
             end
