@@ -2,13 +2,14 @@
 
 module fft #(
     parameter DATA_WIDTH = 16,
-    parameter N_POINT = 1024,
+    parameter N_POINT = 8,
     parameter STAGES = $clog2(N_POINT),
     parameter ADDR_WIDTH = $clog2(N_POINT),
     parameter BUFFER_ADDR_WIDTH = ADDR_WIDTH,
     parameter COEFF_WIDTH = 16,
     parameter FRAC = 15,
-    parameter TWIDDLE_MEM_FILE = "twiddle_1024.mem"
+    parameter WINDOW_MEM_FILE = "hannwindow8.mem",
+    parameter TWIDDLE_MEM_FILE = "twiddle_8.mem"
 )(
     input wire iClk,
     input wire iNRst,
@@ -21,7 +22,13 @@ module fft #(
     output wire [BUFFER_ADDR_WIDTH-1:0] oReadAddress,
 
     output wire oFrameAccept,
-    output wire oBusy
+    output wire oBusy,
+    output wire oDone,
+
+    // Spectrum readout interface (valid while !oBusy, 1-cycle read latency)
+    input wire [ADDR_WIDTH-1:0] iResultAddr,
+    output wire signed [DATA_WIDTH-1:0] oResultReal,
+    output wire signed [DATA_WIDTH-1:0] oResultImag
 );
 
     // ========================================================
@@ -39,6 +46,7 @@ module fft #(
     wire fft_calc_done;
 
     assign oBusy = (s_FSM_current != s_idle);
+    assign oDone = (s_FSM_current == s_done);
 
     assign oFrameAccept = (s_FSM_current == s_idle) && iFrameReady;
 
@@ -67,7 +75,8 @@ module fft #(
 
     window_rom #(
         .N(N_POINT),
-        .COEFF_WIDTH(COEFF_WIDTH)
+        .COEFF_WIDTH(COEFF_WIDTH),
+        .MEM_FILE(WINDOW_MEM_FILE)
     ) window_rom_src (
         .clk(iClk),
         .i_addr(sample_index),
@@ -100,11 +109,14 @@ module fft #(
 
     reg signed [DATA_WIDTH+COEFF_WIDTH:0] product;
 
+    localparam signed [DATA_WIDTH+COEFF_WIDTH:0] WINDOW_ROUND =
+        $signed({{(DATA_WIDTH+COEFF_WIDTH){1'b0}}, 1'b1}) <<< (FRAC-1);
+
     wire signed [DATA_WIDTH-1:0] windowed_sample;
 
     // Round and convert back to Q1.15
     assign windowed_sample =
-        (product + (33'sd1 <<< (FRAC-1))) >>> FRAC; 
+        (product + WINDOW_ROUND) >>> FRAC; 
 
     wire collection_done;
 
@@ -398,19 +410,24 @@ module fft #(
     reg signed [DATA_WIDTH-1:0] result_b_real, result_b_imag;
 
     wire window_write = (s_FSM_current == s_datacollwindow) && valid_d2;
+    wire result_read  = (s_FSM_current == s_idle);
     wire [ADDR_WIDTH-1:0] ram_addr_a =
         window_write ? bit_reverse(index_d2) :
-        (butterfly_write_en ? addr_a_save : addr_a);
+        (butterfly_write_en ? addr_a_save :
+        (result_read ? iResultAddr : addr_a));
     wire [ADDR_WIDTH-1:0] ram_addr_b =
         butterfly_write_en ? addr_b_save : addr_b;
 
-    // Window writes share port A with the butterfly so each RAM has two ports.
+    assign oResultReal = u_real;
+    assign oResultImag = u_imag;
+
+    // Window writes and idle spectrum readout share port A with the butterfly so each RAM has two ports.
     // The twiddle ROM registers W on the same edge that registers U and V.
     always @(posedge iClk) begin
         if (iNRst && (window_write || butterfly_write_en)) begin
             fft_real[ram_addr_a] <= window_write ? windowed_sample : result_a_real;
             fft_imag[ram_addr_a] <= window_write ? {DATA_WIDTH{1'b0}} : result_a_imag;
-        end else if (butterfly_read_en) begin
+        end else if (butterfly_read_en || result_read) begin
             u_real      <= fft_real[ram_addr_a];
             u_imag      <= fft_imag[ram_addr_a];
             addr_a_save <= addr_a;

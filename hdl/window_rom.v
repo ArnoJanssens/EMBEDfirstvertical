@@ -1,6 +1,7 @@
 module window_rom #(
-    parameter N = 1024,
-    parameter COEFF_WIDTH = 16
+    parameter N = 8,
+    parameter COEFF_WIDTH = 16,
+    parameter MEM_FILE = "hannwindow8.mem"
 )(
     input wire clk,
 
@@ -13,7 +14,7 @@ module window_rom #(
     reg [COEFF_WIDTH-1:0] rom [0:N-1];
 
     initial begin
-        $readmemh("hannwindow8.mem", rom);
+        $readmemh(MEM_FILE, rom);
     end
 
     always @(posedge clk) begin
